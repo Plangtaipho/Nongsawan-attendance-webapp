@@ -1,8 +1,10 @@
-# Keeps the Render Free instance awake around the clock: a sleeping free instance
-# failed to wake twice and needed a manual redeploy. Render sleeps after 15 idle
-# minutes; this pings every 5 so a late or skipped GitHub run still leaves margin.
-# About 744 of the 750 free instance hours a month, so this must be the only free
-# Render service in the workspace. Public repo: Actions minutes are free.
+# Pings the Render Free instance so it spends less time asleep: a sleeping free
+# instance failed to wake twice and needed a manual redeploy. Render sleeps after
+# 15 idle minutes. The cron asks for every 5 minutes, but GitHub delays and drops
+# scheduled runs heavily (in Dec 2026 it ran only 2-6 times a day), so most pings
+# land on a sleeping instance and have to wake it. A full month awake is about
+# 744 of the 750 free instance hours, so this must be the only free Render
+# service in the workspace. Public repo: Actions minutes are free.
 name: Keep site awake
 
 on:
@@ -15,11 +17,24 @@ permissions: {}
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - name: Ping health check
+        env:
+          URL: https://school-attendance-burk.onrender.com/healthz
         run: |
-          # A cold start can take about a minute, so allow up to ~3 minutes in total.
-          curl --fail --silent --show-error --max-time 90 --retry 3 --retry-delay 10 --retry-all-errors \
-            -o /dev/null -w "HTTP %{http_code} in %{time_total}s\n" \
-            https://school-attendance-burk.onrender.com/healthz
+          # While a sleeping instance wakes, Render answers 503, or 429 with
+          # "x-render-routing: hibernate-rate-limited", for a few minutes. Keep
+          # retrying slowly (about 8 minutes in all) instead of giving up after 30s.
+          for attempt in $(seq 1 16); do
+            code=$(curl --silent --max-time 90 -o /dev/null -D headers.txt \
+              -w "%{http_code}" "$URL" || true)
+            echo "Attempt $attempt: HTTP $code"
+            if [ "$code" -ge 200 ] && [ "$code" -lt 400 ]; then
+              exit 0
+            fi
+            grep -i '^x-render-routing' headers.txt || true
+            sleep 30
+          done
+          echo "::error::Site did not answer with 2xx/3xx after about 8 minutes (last HTTP $code)"
+          exit 1

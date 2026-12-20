@@ -14,6 +14,12 @@ on:
 
 permissions: {}
 
+# A run can take up to 12 minutes but starts every 5: queue a new run behind one
+# still waiting for Render instead of pinging twice at once.
+concurrency:
+  group: keep-awake
+  cancel-in-progress: false
+
 jobs:
   ping:
     runs-on: ubuntu-latest

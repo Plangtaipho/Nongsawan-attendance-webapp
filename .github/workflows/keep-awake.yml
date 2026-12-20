@@ -30,17 +30,25 @@ jobs:
           URL: https://school-attendance-burk.onrender.com/healthz
         run: |
           # While a sleeping instance wakes, Render answers 503, or 429 with
-          # "x-render-routing: hibernate-rate-limited", for a few minutes. Keep
-          # retrying slowly (about 8 minutes in all) instead of giving up after 30s.
-          for attempt in $(seq 1 16); do
+          # "x-render-routing: hibernate-rate-limited". From GitHub's shared runner
+          # IPs that 429 can last longer than 8 minutes (seen 20 Dec 2026), while the
+          # same URL wakes normally for a person's browser. So: retry slowly (6 tries,
+          # 60s apart), and if Render is still only refusing to wake us, log a
+          # warning instead of failing, so it doesn't send a failure email. Any other
+          # error (a real 5xx, 404, timeout) still fails the run.
+          for attempt in $(seq 1 6); do
             code=$(curl --silent --max-time 90 -o /dev/null -D headers.txt \
               -w "%{http_code}" "$URL" || true)
-            echo "Attempt $attempt: HTTP $code"
+            routing=$(grep -i '^x-render-routing' headers.txt | tr -d '\r' || true)
+            echo "Attempt $attempt: HTTP $code $routing"
             if [ "$code" -ge 200 ] && [ "$code" -lt 400 ]; then
               exit 0
             fi
-            grep -i '^x-render-routing' headers.txt || true
-            sleep 30
+            [ "$attempt" -lt 6 ] && sleep 60
           done
-          echo "::error::Site did not answer with 2xx/3xx after about 8 minutes (last HTTP $code)"
+          if [ "$code" = "429" ] && echo "$routing" | grep -qi 'hibernate-rate-limited'; then
+            echo "::warning::Render would not wake the sleeping site for this runner (429 hibernate-rate-limited). Not a site outage."
+            exit 0
+          fi
+          echo "::error::Site did not answer with 2xx/3xx after about 5 minutes (last HTTP $code)"
           exit 1
